@@ -1,5 +1,5 @@
 """
-Commission Design Promo 2K20 — Application multi-agents (v13 - Final Stable + Vert/Jaune)
+Commission Design Promo 2K20 — Application multi-agents (v14 - Corrections sécurité + logs)
 Agents : LK (DA, bleu) · Junior (Planning, vert)
 Utilisateurs : Designer (violet) · Candidat (bleu clair)
 Charte graphique Studio LK v2.2
@@ -22,10 +22,20 @@ DOCS_DIR   = DATA_DIR / "documents_designers"
 IDEAS_FILE = DATA_DIR / "idees_designers.json"
 CHARTE_FILE= DATA_DIR / "charte.md"
 SUIVI_FILE = DATA_DIR / "suivi_livrables.json"
+LOGS_FILE  = DATA_DIR / "logs_visiteurs.json"  # NOUVEAU : logs des visiteurs
 LIVRABLES_LIST = [
     "charte_graphique", "backdrop", "affiche_bienvenue",
     "fond_salle", "cadre_photo", "template_candidat", "motion_affiches"
 ]
+LIVRABLE_LABELS = {
+    "charte_graphique": "Charte",
+    "backdrop": "Backdrop",
+    "affiche_bienvenue": "Affiche",
+    "fond_salle": "Fond salle",
+    "cadre_photo": "Cadre",
+    "template_candidat": "Template",
+    "motion_affiches": "Motion",
+}
 
 def get_secret_value(name, default=None):
     try:    return st.secrets.get(name, os.environ.get(name, default))
@@ -38,7 +48,7 @@ st.set_page_config(
 )
 
 # ══════════════════════════════════════════
-# AVATARS
+# AVATARS (inchangés)
 # ══════════════════════════════════════════
 def _b64svg(svg: str) -> str:
     return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
@@ -93,7 +103,56 @@ AVT_DSGN = avatar_designer()
 AVT_CAND = avatar_candidat()
 
 # ══════════════════════════════════════════
-# ANIMATION CSS PARTICULES (100% fiable) - AVEC VERT & JAUNE
+# NOUVEAU : LOGS VISITEURS (pour la direction créative)
+# ══════════════════════════════════════════
+def log_visiteur(role: str, action: str, details: str = ""):
+    """Enregistre les interactions importantes pour le briefing LK"""
+    logs = []
+    if LOGS_FILE.exists():
+        with open(LOGS_FILE, "r") as f:
+            logs = json.load(f)
+    
+    logs.append({
+        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "role": role,
+        "action": action,
+        "details": details,
+        "session_id": st.session_state.get("session_id", str(uuid.uuid4())[:8])
+    })
+    
+    # Garder seulement les 500 derniers logs pour ne pas surcharger
+    if len(logs) > 500:
+        logs = logs[-500:]
+    
+    with open(LOGS_FILE, "w") as f:
+        json.dump(logs, f, indent=2)
+
+def get_stats_visiteurs() -> dict:
+    """Retourne des statistiques agrégées pour le briefing LK"""
+    if not LOGS_FILE.exists():
+        return {"total_visites": 0, "par_role": {}, "dernieres_actions": []}
+    
+    with open(LOGS_FILE, "r") as f:
+        logs = json.load(f)
+    
+    stats = {
+        "total_visites": len(logs),
+        "par_role": {},
+        "dernieres_actions": logs[-20:] if logs else [],
+        "heures_affluence": {}
+    }
+    
+    for log in logs:
+        role = log.get("role", "inconnu")
+        stats["par_role"][role] = stats["par_role"].get(role, 0) + 1
+        
+        heure = log["timestamp"][11:13] if len(log["timestamp"]) > 11 else "?"
+        stats["heures_affluence"][heure] = stats["heures_affluence"].get(heure, 0) + 1
+    
+    return stats
+
+# ══════════════════════════════════════════
+# ANIMATION CSS PARTICULES (inchangée)
 # ══════════════════════════════════════════
 def inject_particles_animation():
     st.markdown("""
@@ -113,7 +172,6 @@ def inject_particles_animation():
         border-radius: 50%; pointer-events: none;
         animation: floatParticle linear infinite;
     }
-    /* Tailles et positions (extraites de ton fichier) */
     .particle:nth-child(1) { width: 4px; height: 4px; top: 15%; left: 10%; animation-duration: 28s; animation-delay: 0s; }
     .particle:nth-child(2) { width: 2px; height: 2px; top: 35%; left: 25%; animation-duration: 62s; animation-delay: 4s; }
     .particle:nth-child(3) { width: 5px; height: 5px; top: 55%; left: 45%; animation-duration: 44s; animation-delay: 2s; }
@@ -168,7 +226,7 @@ def inject_particles_animation():
     @keyframes floatParticle {
         0% { transform: translateY(0px) translateX(0px); opacity: 0; }
         10% { opacity: 0.4; }
-        90% { opacity: 0.1; }
+        90% { opacity: 0.2; }
         100% { transform: translateY(-500px) translateX(calc(80px * (sin(var(--angle, 1))))); opacity: 0; }
     }
     .aurora-glow {
@@ -191,8 +249,7 @@ def inject_particles_animation():
     const glow = document.getElementById('cursorGlow');
     if (glow) {
         document.addEventListener('mousemove', (e) => { glow.style.left = e.clientX + 'px'; glow.style.top = e.clientY + 'px'; });
-        document.addEventListener('touchm
-        ove', (e) => { if(e.touches.length) { glow.style.left = e.touches[0].clientX + 'px'; glow.style.top = e.touches[0].clientY + 'px'; } });
+        document.addEventListener('touchmove', (e) => { if(e.touches.length) { glow.style.left = e.touches[0].clientX + 'px'; glow.style.top = e.touches[0].clientY + 'px'; } });
     }
     </script>
     """, unsafe_allow_html=True)
@@ -312,7 +369,7 @@ details[open] > summary, details > summary {
     """, unsafe_allow_html=True)
 
 # ══════════════════════════════════════════
-# TOUTES LES AUTRES FONCTIONS (inchangées du v13)
+# FONCTIONS DE BASE (inchangées sauf ajout logo candidat)
 # ══════════════════════════════════════════
 SUJETS_INTERDITS = [
     "crime","criminalité","meurtre","viol","sexuel","pornographie","drogue",
@@ -325,7 +382,7 @@ def contenu_interdit(texte: str) -> bool:
 def init_data_files():
     for d in [DATA_DIR, PHOTOS_DIR, BRIEFS_DIR, DOCS_DIR]: d.mkdir(exist_ok=True)
     if not (DATA_DIR/"candidats.csv").exists():
-        pd.DataFrame(columns=["id","nom","prenom","telephone","matricule","sujet_memoire","jour","heure","photo_path","statut"]).to_csv(DATA_DIR/"candidats.csv", index=False)
+        pd.DataFrame(columns=["id","nom","prenom","telephone","matricule","sujet_memoire","jour","heure","photo_path","logo_path","statut"]).to_csv(DATA_DIR/"candidats.csv", index=False)  # Ajout logo_path
     if not SUIVI_FILE.exists():
         with open(SUIVI_FILE,"w") as f: json.dump({k:"non commencé" for k in LIVRABLES_LIST}, f)
     if not CHARTE_FILE.exists():
@@ -334,8 +391,32 @@ def init_data_files():
         pd.DataFrame(columns=["nom","prenom","sujet","jour","heure"]).to_csv(DATA_DIR/"planning.csv", index=False)
     if not IDEAS_FILE.exists():
         with open(IDEAS_FILE,"w", encoding="utf-8") as f: json.dump([], f, ensure_ascii=False)
+    if not LOGS_FILE.exists():
+        with open(LOGS_FILE,"w") as f: json.dump([], f)
 
 init_data_files()
+
+CANDIDATS_FILE = DATA_DIR / "candidats.csv"
+
+def normaliser_telephone(tel) -> str:
+    if tel is None:
+        return ""
+    texte = str(tel).strip()
+    if texte.lower() == "nan":
+        return ""
+    return re.sub(r"\s+", "", texte)
+
+def charger_candidats() -> pd.DataFrame:
+    return pd.read_csv(
+        CANDIDATS_FILE,
+        dtype={"telephone": str, "matricule": str},
+        keep_default_na=False,
+    )
+
+def sauver_candidats(df: pd.DataFrame):
+    if "telephone" in df.columns:
+        df["telephone"] = df["telephone"].apply(normaliser_telephone)
+    df.to_csv(CANDIDATS_FILE, index=False)
 
 def lire_suivi() -> dict:
     try:
@@ -349,17 +430,61 @@ def mettre_a_jour_suivi() -> dict:
     suivi = lire_suivi()
     try:
         with open(CHARTE_FILE) as f: txt = f.read()
-        suivi["charte_graphique"] = "fait" if len(txt) > 200 else ("en cours" if len(txt) > 30 else "non commencé")
+        if suivi.get("charte_graphique") != "fait":
+            suivi["charte_graphique"] = "en cours" if len(txt) > 30 else "non commencé"
     except: pass
     for liv in ["backdrop","affiche_bienvenue","fond_salle","cadre_photo","template_candidat"]:
+        if suivi.get(liv) == "fait":
+            continue
         if (BRIEFS_DIR/f"{liv}.md").exists(): suivi[liv] = "brief généré"
-        elif suivi.get(liv) not in ["fait","en cours"]: suivi[liv] = "non commencé"
-    if (BRIEFS_DIR/"motion_prompt.md").exists(): suivi["motion_affiches"] = "brief généré"
+        elif suivi.get(liv) != "en cours": suivi[liv] = "non commencé"
+    if suivi.get("motion_affiches") != "fait":
+        if (BRIEFS_DIR/"motion_prompt.md").exists(): suivi["motion_affiches"] = "brief généré"
+        elif suivi.get("motion_affiches") != "en cours": suivi["motion_affiches"] = "non commencé"
     ecrire_suivi(suivi)
     return suivi
 
 def valider_livrable(nom: str):
     suivi = lire_suivi(); suivi[nom] = "fait"; ecrire_suivi(suivi)
+
+def statut_livrable_non_valide(nom: str) -> str:
+    if nom == "charte_graphique":
+        try:
+            txt = CHARTE_FILE.read_text(encoding="utf-8")
+            return "en cours" if len(txt) > 30 else "non commencé"
+        except:
+            return "non commencé"
+    if nom == "motion_affiches":
+        return "brief généré" if (BRIEFS_DIR/"motion_prompt.md").exists() else "non commencé"
+    return "brief généré" if (BRIEFS_DIR/f"{nom}.md").exists() else "non commencé"
+
+def render_validation_livrables(suivi: dict):
+    st.markdown("### ✅ Validation des livrables")
+    st.caption("Coche les livrables terminés pour les marquer comme validés.")
+    validation_message = st.session_state.pop("lead_validation_message", None)
+    if validation_message:
+        st.success(validation_message)
+    changed = False
+    nouveau_suivi = dict(suivi)
+    cols = st.columns(2)
+    for i, (liv, label) in enumerate(LIVRABLE_LABELS.items()):
+        statut = nouveau_suivi.get(liv, "non commencé")
+        checked = statut == "fait"
+        with cols[i % 2]:
+            next_checked = st.checkbox(
+                label,
+                value=checked,
+                key=f"lead_validation_{liv}",
+                help=f"Statut actuel : {statut}",
+            )
+        if next_checked != checked:
+            nouveau_suivi[liv] = "fait" if next_checked else statut_livrable_non_valide(liv)
+            changed = True
+    if changed:
+        ecrire_suivi(nouveau_suivi)
+        log_visiteur("Direction Créative", "validation_livrables", "mise à jour")
+        st.session_state.lead_validation_message = "Suivi des livrables mis à jour."
+        st.rerun()
 
 def demarrer_livrable(nom: str):
     suivi = lire_suivi()
@@ -394,22 +519,58 @@ def resumer_idees_pour_lead() -> str:
         lignes.append(f"- [{i['timestamp']}] {emoji} ({i['statut'].upper()}) Designer: {i['designer_msg'][:150]}{fj}\n  → LK: {i['lk_response'][:150]}")
     return "\n".join(lignes)
 
-def ajouter_candidat(nom, prenom, telephone, matricule, sujet, photo_bytes=None):
-    df = pd.read_csv(DATA_DIR/"candidats.csv")
+def ajouter_candidat(nom, prenom, telephone, matricule, sujet, photo_bytes=None, logo_bytes=None):
+    df = charger_candidats()
+    telephone = normaliser_telephone(telephone)
     nid = str(uuid.uuid4())[:8]
     photo_path = ""
+    logo_path = ""
     if photo_bytes:
         photo_path = str(PHOTOS_DIR/f"{nid}.jpg")
         with open(photo_path,"wb") as f: f.write(photo_bytes)
+    if logo_bytes:
+        logo_path = str(PHOTOS_DIR/f"{nid}_logo.jpg")
+        with open(logo_path,"wb") as f: f.write(logo_bytes)
     df = pd.concat([df, pd.DataFrame([{"id":nid,"nom":nom,"prenom":prenom,"telephone":telephone,
                                        "matricule":matricule,"sujet_memoire":sujet,"jour":"","heure":
-                                       "","photo_path":photo_path,"statut":"en attente"}])], ignore_index=True)
-    df.to_csv(DATA_DIR/"candidats.csv", index=False)
+                                       "","photo_path":photo_path,"logo_path":logo_path,"statut":"en attente"}])], ignore_index=True)
+    sauver_candidats(df)
     regenerer_planning()
     return nid
 
+def modifier_candidat(telephone_original, nom, prenom, telephone, matricule, sujet, new_photo_bytes=None, new_logo_bytes=None):
+    df = charger_candidats()
+    telephone_original = normaliser_telephone(telephone_original)
+    telephone = normaliser_telephone(telephone)
+    mask = df["telephone"].apply(normaliser_telephone) == telephone_original
+    if not mask.any():
+        return False
+    idx = df[mask].index[-1]
+    
+    df.at[idx,"nom"] = nom
+    df.at[idx,"prenom"] = prenom
+    df.at[idx,"telephone"] = telephone
+    df.at[idx,"matricule"] = matricule
+    df.at[idx,"sujet_memoire"] = sujet
+    
+    if new_photo_bytes is not None:
+        cand_id = str(df.at[idx,"id"])
+        new_photo_path = str(PHOTOS_DIR/f"{cand_id}.jpg")
+        with open(new_photo_path,"wb") as pf: pf.write(new_photo_bytes)
+        df.at[idx,"photo_path"] = new_photo_path
+    
+    if new_logo_bytes is not None:
+        cand_id = str(df.at[idx,"id"])
+        new_logo_path = str(PHOTOS_DIR/f"{cand_id}_logo.jpg")
+        with open(new_logo_path,"wb") as pf: pf.write(new_logo_bytes)
+        df.at[idx,"logo_path"] = new_logo_path
+    
+    sauver_candidats(df)
+    regenerer_planning()
+    return True
+
 def regenerer_planning():
-    df = pd.read_csv(DATA_DIR/"candidats.csv")
+    df = charger_candidats()
     p = DATA_DIR/"planning.csv"
     if df.empty:
         pd.DataFrame(columns=["nom","prenom","sujet","jour","heure"]).to_csv(p, index=False)
@@ -419,14 +580,19 @@ def regenerer_planning():
     plan.to_csv(p, index=False)
 
 def obtenir_planning(): return pd.read_csv(DATA_DIR/"planning.csv")
-def candidat_existe(tel): return tel in pd.read_csv(DATA_DIR/"candidats.csv")["telephone"].values
+def candidat_existe(tel):
+    tel = normaliser_telephone(tel)
+    df = charger_candidats()
+    return (df["telephone"].apply(normaliser_telephone) == tel).any()
+
 def get_candidat_par_telephone(tel):
-    df = pd.read_csv(DATA_DIR/"candidats.csv")
-    res = df[df["telephone"]==tel]
-    return res.iloc[0] if not res.empty else None
+    tel = normaliser_telephone(tel)
+    df = charger_candidats()
+    res = df[df["telephone"].apply(normaliser_telephone) == tel]
+    return res.iloc[-1] if not res.empty else None
 
 def generer_zip_candidats() -> bytes:
-    df = pd.read_csv(DATA_DIR/"candidats.csv")
+    df = charger_candidats()
     buf = io.BytesIO()
     with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("candidats_promo2k20.csv", df.to_csv(index=False, encoding="utf-8"))
@@ -439,6 +605,9 @@ def generer_zip_candidats() -> bytes:
             photo = str(row.get("photo_path",""))
             if photo and Path(photo).exists():
                 with open(photo,"rb") as img: zf.writestr(folder+f"portrait{Path(photo).suffix}", img.read())
+            logo = str(row.get("logo_path",""))
+            if logo and Path(logo).exists():
+                with open(logo,"rb") as img: zf.writestr(folder+f"logo{Path(logo).suffix}", img.read())
     buf.seek(0); return buf.getvalue()
 
 def call_groq(messages, model=None):
@@ -463,8 +632,8 @@ def generer_charte_via_groq(desc): return call_groq([{"role":"system","content":
 def generer_brief_via_groq(liv, det): return call_groq([{"role":"system","content":"Tu es LK. Génère un brief créatif précis."},{"role":"user","content":f"Livrable: {liv}\nContexte: {det}"}])
 def generer_motion_via_groq(sup): return call_groq([{"role":"system","content":"Tu es LK. Génère un prompt motion détaillé."},{"role":"user","content":sup}])
 
-def afficher_profils_candidats():
-    df = pd.read_csv(DATA_DIR/"candidats.csv")
+def afficher_profils_candidats(designer_view: bool = False):
+    df = charger_candidats()
     if df.empty: st.info("Aucun candidat inscrit."); return
     st.caption(f"{len(df)} candidat(s)")
     for _, row in df.iterrows():
@@ -474,12 +643,18 @@ def afficher_profils_candidats():
             if ph and Path(ph).exists(): st.image(ph, width=72)
             else: st.markdown('<div style="width:72px;height:72px;border-radius:10px;background:#161628;border:1px solid rgba(167,139,250,.22);display:flex;align-items:center;justify-content:center;">👤</div>', unsafe_allow_html=True)
         with c_info:
-            st.markdown(f'<div class="candidat-card"><div class="candidat-name">{row["prenom"]} {row["nom"]}</div><div class="candidat-meta">📞 {row["telephone"]} · 🎓 {row["matricule"]}</div><div class="candidat-sujet">📝 {row["sujet_memoire"]}</div></div>', unsafe_allow_html=True)
+            if designer_view:
+                # Vue complète pour designers
+                logo_path = str(row.get("logo_path",""))
+                logo_html = f' · <span style="font-size:.65rem;">🏢 Logo présent</span>' if logo_path and Path(logo_path).exists() else ''
+                st.markdown(f'<div class="candidat-card"><div class="candidat-name">{row["prenom"]} {row["nom"]}</div><div class="candidat-meta">📞 {row["telephone"]} · 🎓 {row["matricule"]}{logo_html}</div><div class="candidat-sujet">📝 {row["sujet_memoire"]}</div></div>', unsafe_allow_html=True)
+            else:
+                # Vue restreinte pour candidats (seulement nom et sujet)
+                st.markdown(f'<div class="candidat-card"><div class="candidat-name">{row["prenom"]} {row["nom"]}</div><div class="candidat-sujet">📝 {row["sujet_memoire"]}</div></div>', unsafe_allow_html=True)
 
 def render_livrables_sidebar(suivi: dict):
     st.markdown('<div class="sb-label">Livrables</div>', unsafe_allow_html=True)
-    labels = {"charte_graphique":"Charte","backdrop":"Backdrop","affiche_bienvenue":"Affiche","fond_salle":"Fond salle","cadre_photo":"Cadre","template_candidat":"Template","motion_affiches":"Motion"}
-    for k, label in labels.items():
+    for k, label in LIVRABLE_LABELS.items():
         v = suivi.get(k,"non commencé")
         if v == "fait": cls, ic, txt = "done", "✓", "fait"
         elif v in ("brief généré","en cours"): cls, ic, txt = "partial", "·", v
@@ -487,7 +662,55 @@ def render_livrables_sidebar(suivi: dict):
         st.markdown(f'<div class="sb-livrable"><span class="sb-chk {cls}">{ic}</span><span class="sb-liv-name">{label}</span><span class="sb-liv-status">{txt}</span></div>', unsafe_allow_html=True)
 
 def page_directeur(lead_mode: bool, suivi: dict):
+    # Log de la visite
+    log_visiteur("Directeur Artistique" if not lead_mode else "Direction Créative", "page_consultee", f"lead_mode={lead_mode}")
+    
     st.markdown('<div class="hero-title">Design Promo 2K20</div><div class="hero-sub">Directeur Artistique — <strong>LK</strong> · Production visuelle & motion</div>', unsafe_allow_html=True)
+    
+    # SI mode Direction Créative (lead_mode=True) : afficher le briefing complet
+    if lead_mode:
+        stats = get_stats_visiteurs()
+        st.markdown("---")
+        st.markdown("### 📊 Tableau de bord — Activité de la plateforme")
+        
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.metric("👥 Interactions totales", stats["total_visites"])
+        with col2:
+            nb_designers = stats["par_role"].get("Designer", 0)
+            nb_candidats = stats["par_role"].get("Candidat", 0)
+            st.metric("🎨 Designers actifs", nb_designers)
+        with col3:
+            st.metric("📝 Candidats actifs", nb_candidats)
+        
+        with st.expander("📋 Détail des dernières actions", expanded=False):
+            for action in stats["dernieres_actions"]:
+                st.markdown(f"- `{action['timestamp']}` · **{action['role']}** : {action['action']} - {action['details']}")
+        
+        # Génération du briefing pour LK
+        brief_content = f"""
+        ## 📋 Briefing LK - État de la plateforme
+        
+        ### Statistiques globales
+        - Nombre total d'interactions : {stats['total_visites']}
+        - Designers actifs : {stats['par_role'].get('Designer', 0)}
+        - Candidats actifs : {stats['par_role'].get('Candidat', 0)}
+        - Direction créative : {stats['par_role'].get('Direction Créative', 0)}
+        
+        ### État des livrables
+        """
+        for liv, label in LIVRABLE_LABELS.items():
+            brief_content += f"\n- {label} : {suivi.get(liv, 'non commencé')}"
+        
+        ideas_summary = resumer_idees_pour_lead()
+        brief_content += f"\n\n### Idées soumises par les designers\n{ideas_summary}"
+        
+        with st.expander("📄 Briefing complet pour LK", expanded=False):
+            st.markdown(brief_content)
+        
+        render_validation_livrables(suivi)
+        st.markdown("---")
+    
     skey = "da_lead" if lead_mode else "da_team"
     resume = resumer_idees_pour_lead()
     
@@ -550,8 +773,8 @@ def page_directeur(lead_mode: bool, suivi: dict):
                         st.markdown(f'<div class="idea-card"><div class="idea-meta">🕐 {idea["timestamp"]} · {idea["id"]} {fj}</div><div class="idea-text"><strong>Designer :</strong> {idea["designer_msg"]}</div><div class="idea-response"><strong>LK :</strong> {idea["lk_response"]}</div></div>', unsafe_allow_html=True)
                     with c_btns:
                         st.write("")
-                        if st.button("✅", key=f"val_{idea['id']}"): mettre_a_jour_statut_idee(idea["id"],"validé"); st.rerun()
-                        if st.button("❌", key=f"rej_{idea['id']}"): mettre_a_jour_statut_idee(idea["id"],"rejeté"); st.rerun()
+                        if st.button("✅", key=f"val_{idea['id']}"): mettre_a_jour_statut_idee(idea["id"],"validé"); log_visiteur("Direction Créative", "validation_idee", idea["id"]); st.rerun()
+                        if st.button("❌", key=f"rej_{idea['id']}"): mettre_a_jour_statut_idee(idea["id"],"rejeté"); log_visiteur("Direction Créative", "rejet_idee", idea["id"]); st.rerun()
         if validees:
             with st.expander(f"✅ Idées validées ({len(validees)})", expanded=False):
                 for idea in validees: st.markdown(f'<div class="idea-card validated"><div class="idea-meta">🕐 {idea["timestamp"]} · ✅ VALIDÉ</div><div class="idea-text">{idea["designer_msg"]}</div></div>', unsafe_allow_html=True)
@@ -561,22 +784,36 @@ def page_directeur(lead_mode: bool, suivi: dict):
                 with st.spinner("LK génère…"): contenu = generer_charte_via_groq(st.session_state.get("desc_charte",""))
                 if contenu: 
                     with open(CHARTE_FILE,"w") as f: f.write(contenu)
-                    mettre_a_jour_suivi(); st.success("✅"); st.rerun()
+                    mettre_a_jour_suivi(); st.success("✅"); log_visiteur("Direction Créative", "generation_charte", "succès"); st.rerun()
         with st.expander("📝 Générer un brief", expanded=False):
             if st.button("⚡ Générer le brief", key="btn_gen_brief", use_container_width=True):
                 with st.spinner("LK génère…"): contenu = generer_brief_via_groq(st.session_state.get("sel_livrable",""),"")
                 if contenu:
                     with open(BRIEFS_DIR/f"{st.session_state.get('sel_livrable','brief')}.md","w") as f: f.write(contenu)
-                    demarrer_livrable(st.session_state.get('sel_livrable','')); mettre_a_jour_suivi(); st.success("✅"); st.rerun()
+                    demarrer_livrable(st.session_state.get('sel_livrable','')); mettre_a_jour_suivi(); st.success("✅"); log_visiteur("Direction Créative", "generation_brief", st.session_state.get('sel_livrable','')); st.rerun()
         with st.expander("🎬 Générer un prompt motion", expanded=False):
             if st.button("⚡ Générer motion", key="btn_gen_motion", use_container_width=True):
                 with st.spinner("LK génère…"): contenu = generer_motion_via_groq(st.session_state.get("support_motion",""))
                 if contenu:
                     with open(BRIEFS_DIR/"motion_prompt.md","w") as f: f.write(contenu)
-                    mettre_a_jour_suivi(); st.success("✅"); st.rerun()
+                    mettre_a_jour_suivi(); st.success("✅"); log_visiteur("Direction Créative", "generation_motion", "succès"); st.rerun()
 
     fichier_nom = ""
     if not lead_mode:
+        df_c = charger_candidats()
+        nb_candidats = len(df_c)
+        with st.expander(f"📦 Package candidats ({nb_candidats})", expanded=False):
+            if nb_candidats > 0:
+                st.download_button(
+                    label=f"📦 Télécharger le package candidats ({nb_candidats})",
+                    data=generer_zip_candidats(),
+                    file_name=f"promo2k20_{datetime.now().strftime('%Y%m%d')}.zip",
+                    mime="application/zip",
+                    use_container_width=True,
+                )
+            else:
+                st.info("Aucun candidat inscrit pour le moment.")
+
         uploaded = st.file_uploader("📎 Joindre un fichier (optionnel)", type=["jpg","jpeg","png","pdf","docx","txt","md","svg"], key="designer_upload")
         if uploaded:
             st.success(f"📎 **{uploaded.name}** prêt")
@@ -592,6 +829,7 @@ def page_directeur(lead_mode: bool, suivi: dict):
         if contenu_interdit(prompt): st.warning("Sujet hors cadre."); st.stop()
         content_user = prompt + (f"\n\n📎 *Fichier joint : {fichier_nom}*" if fichier_nom else "")
         st.session_state[skey].append({"role":"user","content":content_user})
+        log_visiteur("Designer" if not lead_mode else "Direction Créative", "message_envoye", prompt[:50])
         
         rep = call_groq(st.session_state[skey])
         st.session_state[skey].append({"role":"assistant","content":rep})
@@ -599,9 +837,13 @@ def page_directeur(lead_mode: bool, suivi: dict):
         st.rerun()
 
     st.markdown("---")
-    with st.expander("👥 Profils candidats"): afficher_profils_candidats()
+    with st.expander("👥 Profils candidats"):
+        afficher_profils_candidats(designer_view=True)  # Les designers voient tout
 
 def page_donnees():
+    # Log de la visite
+    log_visiteur("Candidat", "page_consultee", "Données et planning")
+    
     st.markdown('<div class="hero-title">Design Promo 2K20</div><div class="hero-sub">Responsable Inscriptions — <strong>Junior</strong> · Commission Design ESTP Yaoundé</div>', unsafe_allow_html=True)
 
     if "don_msgs" not in st.session_state:
@@ -621,6 +863,7 @@ def page_donnees():
             "PROCÉDURE D'INSCRIPTION (PRIORITÉ ABSOLUE)\n"
             "Tu collectes STRICTEMENT 6 champs, un par un, DANS L'ORDRE :\n"
             "1. Nom de famille → 2. Prénom → 3. Téléphone → 4. Matricule → 5. Sujet de mémoire → 6. Photo portrait\n"
+            "Tu peux aussi collecter optionnellement le logo de l'entreprise du candidat (étape 7 optionnelle).\n"
             "Règles de flux :\n"
             "- Tu accompagnes chaque étape : 'Parfait, c'est bien noté. Passons maintenant à ton prénom...'\n"
             "- Tu fais un mini-récapitulatif si la conversation s'étire ou pour rassurer.\n"
@@ -638,15 +881,21 @@ def page_donnees():
         st.session_state.candidat_tel = None
         st.session_state.reg_complete = False
         st.session_state.show_modif = False
+        st.session_state.modif_success_message = None
 
     for msg in st.session_state.don_msgs:
         if msg["role"] == "system": continue
         with st.chat_message(msg["role"], avatar=AVT_CAND if msg["role"]=="user" else AVT_JR): st.markdown(msg["content"])
 
+    modif_success_message = st.session_state.pop("modif_success_message", None)
+    if modif_success_message:
+        st.success(modif_success_message)
+
     if st.session_state.don_etape is None and not st.session_state.reg_complete:
         if st.button("📝 Commencer mon inscription", use_container_width=True, key="btn_start_reg"):
             st.session_state.don_etape = "nom"
             st.session_state.don_msgs.append({"role":"assistant","content":"😊 Parfait ! Je suis **Junior**, ton accompagnateur pour la Promo 2K20.\n\n**Étape 1/6 — Ton nom de famille ?**"})
+            log_visiteur("Candidat", "debut_inscription", "")
             st.rerun()
 
     if prompt := st.chat_input("Écris à Junior…", key="ci_junior"):
@@ -659,7 +908,7 @@ def page_donnees():
             if etape == "nom": st.session_state.don_temp["nom"]=prompt.upper(); st.session_state.don_etape="prenom"; rep="Noté ✅\n**Étape 2/6 — Ton prénom ?**"
             elif etape == "prenom": st.session_state.don_temp["prenom"]=prompt.capitalize(); st.session_state.don_etape="telephone"; rep=f"Enchanté **{st.session_state.don_temp['prenom']}** !\n**Étape 3/6 — Téléphone ?**"
             elif etape == "telephone":
-                tel=prompt.replace(" ","")
+                tel=normaliser_telephone(prompt)
                 if candidat_existe(tel): rep="⚠️ Numéro existant. Utilise la modification ou change de numéro."; st.session_state.don_etape=None; st.session_state.don_temp={}
                 else: st.session_state.don_temp["telephone"]=tel; st.session_state.don_etape="matricule"; rep="✅\n**Étape 4/6 — Matricule ?**"
             elif etape == "matricule": st.session_state.don_temp["matricule"]=prompt.upper(); st.session_state.don_etape="sujet"; rep="✅\n**Étape 5/6 — Sujet de mémoire ?**"
@@ -683,19 +932,30 @@ def page_donnees():
         st.markdown("---")
         c_up, c_prev = st.columns([2,1])
         with c_up:
-            uploaded = st.file_uploader("📸 Photo portrait (JPG/PNG)", type=["jpg","jpeg","png"], key="photo_upload")
-            if uploaded: st.session_state.don_photo = uploaded.getvalue(); st.success("✅ Photo chargée")
+            uploaded_photo = st.file_uploader("📸 Photo portrait (JPG/PNG)", type=["jpg","jpeg","png"], key="photo_upload")
+            if uploaded_photo: st.session_state.don_photo = uploaded_photo.getvalue(); st.success("✅ Photo chargée")
+            
+            # Optionnel : logo entreprise
+            st.markdown("---")
+            st.caption("🏢 Optionnel : Logo de votre entreprise (sera intégré à l'affiche)")
+            uploaded_logo = st.file_uploader("Logo entreprise (JPG/PNG)", type=["jpg","jpeg","png"], key="logo_upload")
+            if uploaded_logo: st.session_state.don_logo = uploaded_logo.getvalue(); st.success("✅ Logo chargé")
+            
         with c_prev:
-            if st.session_state.get("don_photo"): st.image(st.session_state.don_photo, width=100, caption="Aperçu")
+            if st.session_state.get("don_photo"): st.image(st.session_state.don_photo, width=100, caption="Aperçu photo")
+            if st.session_state.get("don_logo"): st.image(st.session_state.don_logo, width=80, caption="Aperçu logo")
         
         if st.button("💾 Enregistrer mon inscription", use_container_width=True, key="btn_save_reg"):
             if st.session_state.get("don_photo"):
                 temp = st.session_state.don_temp
                 if all(temp.get(c) for c in ["nom","prenom","telephone","matricule","sujet"]):
-                    ajouter_candidat(temp["nom"], temp["prenom"], temp["telephone"], temp["matricule"], temp["sujet"], st.session_state.don_photo)
+                    logo_data = st.session_state.get("don_logo")
+                    ajouter_candidat(temp["nom"], temp["prenom"], temp["telephone"], temp["matricule"], temp["sujet"], st.session_state.don_photo, logo_data)
                     st.session_state.don_etape = None; st.session_state.don_temp = {}; st.session_state.don_photo = None
+                    st.session_state.don_logo = None
                     st.session_state.candidat_tel = temp["telephone"]
                     st.session_state.reg_complete = True
+                    log_visiteur("Candidat", "inscription_complete", temp["nom"] + " " + temp["prenom"])
                     
                     libre_sys = "Tu es Junior (IDENTITÉ.docx v2). Inscription terminée. Mode accompagnement continu. Ton humain, pas de redemande de données. Réponds aux questions sur la commission, les affiches, l'organisation."
                     st.session_state.don_msgs[0] = {"role":"system","content":libre_sys}
@@ -706,8 +966,13 @@ def page_donnees():
 
     with st.expander("🗓️ Planning des soutenances", expanded=False):
         pl = obtenir_planning()
-        if not pl.empty: st.dataframe(pl, use_container_width=True)
-        else: st.info("Planning géré par l'administration.")
+        if not pl.empty:
+            # Version restreinte pour candidats : seulement nom, prénom, sujet
+            pl_restreint = pl[["nom","prenom","sujet"]].copy()
+            pl_restreint.columns = ["Nom", "Prénom", "Sujet de mémoire"]
+            st.dataframe(pl_restreint, use_container_width=True)
+        else:
+            st.info("Planning géré par l'administration.")
 
     if st.button("✏️ Modifier mes informations", key="btn_toggle_modif", type="secondary"):
         st.session_state.show_modif = not st.session_state.show_modif
@@ -718,6 +983,7 @@ def page_donnees():
             ("Qui peut accéder à mes données ?", "Uniquement l'équipe design de la Promo 2K20 et le responsable créatif."),
             ("Je me suis trompé(e) — que faire ?", "Clique sur 'Modifier mes informations', entre ton numéro de téléphone, et corrige les champs."),
             ("Faut-il absolument une photo ?", "Oui, elle sera intégrée à ton affiche. Tu peux l'ajouter plus tard via la modification."),
+            ("Puis-je ajouter le logo de mon entreprise ?", "Oui, c'est optionnel mais recommandé pour personnaliser ton affiche."),
         ]
         for q, a in faqs:
             st.markdown(f"""
@@ -727,12 +993,16 @@ def page_donnees():
             </div>
             """, unsafe_allow_html=True)
 
+    # CORRECTION : Modification fonctionnelle
     if st.session_state.show_modif:
         tel_defaut = st.session_state.get("candidat_tel", "")
+        st.markdown("---")
+        st.markdown("### ✏️ Modification des informations")
         tel_modif = st.text_input("📞 Numéro de téléphone d'inscription", value=tel_defaut, key="modif_tel_input")
         
         if tel_modif and tel_modif.strip():
-            cand = get_candidat_par_telephone(tel_modif.strip())
+            tel_modif_norm = normaliser_telephone(tel_modif)
+            cand = get_candidat_par_telephone(tel_modif_norm)
             if cand is not None:
                 photo_actuelle = str(cand.get("photo_path",""))
                 if photo_actuelle and Path(photo_actuelle).exists():
@@ -740,36 +1010,42 @@ def page_donnees():
                 else:
                     st.caption("📸 Aucune photo enregistrée.")
                 
-                new_photo = st.file_uploader("📸 Nouvelle photo (optionnel)", type=["jpg","jpeg","png"], key="modif_photo_upload")
+                logo_actuel = str(cand.get("logo_path",""))
+                if logo_actuel and Path(logo_actuel).exists():
+                    st.image(logo_actuel, width=70, caption="Logo actuel")
                 
                 with st.form("modif_form"):
-                    nn = st.text_input("Nom", cand["nom"])
-                    np = st.text_input("Prénom", cand["prenom"])
-                    nt = st.text_input("Téléphone", cand["telephone"])
-                    nm = st.text_input("Matricule", cand["matricule"])
-                    ns = st.text_area("Sujet de mémoire", cand["sujet_memoire"])
+                    nn = st.text_input("Nom", value=cand["nom"])
+                    np = st.text_input("Prénom", value=cand["prenom"])
+                    nt = st.text_input("Téléphone", value=str(cand["telephone"]))
+                    nm = st.text_input("Matricule", value=cand["matricule"])
+                    ns = st.text_area("Sujet de mémoire", value=cand["sujet_memoire"])
+                    
+                    st.markdown("**📸 Mettre à jour la photo (optionnel)**")
+                    new_photo = st.file_uploader("Nouvelle photo", type=["jpg","jpeg","png"], key="modif_photo_upload")
+                    
+                    st.markdown("**🏢 Mettre à jour le logo entreprise (optionnel)**")
+                    new_logo = st.file_uploader("Nouveau logo", type=["jpg","jpeg","png"], key="modif_logo_upload")
                     
                     if st.form_submit_button("✅ Valider la modification"):
-                        if nt != tel_modif.strip() and candidat_existe(nt):
-                            st.error("⚠️ Ce numéro est déjà utilisé.")
+                        # Vérifier si le nouveau téléphone n'est pas déjà pris par un autre candidat
+                        nt_norm = normaliser_telephone(nt)
+                        if nt_norm != tel_modif_norm and candidat_existe(nt_norm):
+                            st.error("⚠️ Ce numéro est déjà utilisé par un autre candidat.")
                         else:
-                            df = pd.read_csv(DATA_DIR/"candidats.csv")
-                            idx = df[df["telephone"]==tel_modif.strip()].index[0]
-                            df.at[idx,"nom"]=nn; df.at[idx,"prenom"]=np
-                            df.at[idx,"telephone"]=nt; df.at[idx,"matricule"]=nm
-                            df.at[idx,"sujet_memoire"]=ns
-                            if new_photo is not None:
-                                cand_id = str(df.at[idx,"id"])
-                                new_path = str(PHOTOS_DIR/f"{cand_id}.jpg")
-                                with open(new_path,"wb") as pf: pf.write(new_photo.getvalue())
-                                df.at[idx,"photo_path"] = new_path
-                            df.to_csv(DATA_DIR/"candidats.csv", index=False)
-                            regenerer_planning()
-                            st.session_state.candidat_tel = nt
-                            st.success("✅ Profil mis à jour !")
-                            st.rerun()
+                            photo_bytes = new_photo.getvalue() if new_photo is not None else None
+                            logo_bytes = new_logo.getvalue() if new_logo is not None else None
+                            
+                            if modifier_candidat(tel_modif_norm, nn, np, nt_norm, nm, ns, photo_bytes, logo_bytes):
+                                st.session_state.candidat_tel = nt_norm
+                                st.session_state.show_modif = False
+                                st.session_state.modif_success_message = "Tes informations ont bien été modifiées."
+                                log_visiteur("Candidat", "modification_profil", nn + " " + np)
+                                st.rerun()
+                            else:
+                                st.error("❌ Erreur lors de la modification.")
             else:
-                st.error("Numéro non trouvé.")
+                st.error("Numéro non trouvé. Vérifie que tu as bien saisi ton numéro d'inscription.")
 
 def check_access(pwd_key: str, btn_key: str, label: str) -> bool:
     session_key = f"auth_{pwd_key}"
@@ -797,13 +1073,13 @@ def check_access(pwd_key: str, btn_key: str, label: str) -> bool:
 
     pwd = st.text_input(label, type="password", key=f"inp_{btn_key}")
     if st.button("Accéder", key=f"btn_{btn_key}", use_container_width=True):
-        if pwd == ref: st.session_state[session_key] = True; st.rerun()
+        if pwd == ref: st.session_state[session_key] = True; log_visiteur("Authentification", "acces_granted", pwd_key); st.rerun()
         else: st.error("Identifiant incorrect")
     return False
+
 def fix_sidebar_visibility():
     st.markdown("""
     <style>
-    /* ── Assure que le bouton hamburger (mobile) est toujours visible ── */
     [data-testid="collapsedControl"] {
         display: flex !important;
         visibility: visible !important;
@@ -813,39 +1089,31 @@ def fix_sidebar_visibility():
         top: 0.875rem !important;
         left: 0.875rem !important;
     }
-
-    /* ── Assure que la sidebar elle-même passe au-dessus du fond animé ── */
     [data-testid="stSidebar"] {
         z-index: 99999 !important;
         visibility: visible !important;
     }
-
-    /* ── Empêche le fond animé de capturer les clics sur la sidebar ── */
     .particle-bg {
         pointer-events: none !important;
         z-index: -9999 !important;
     }
-
-    /* ── Fix Edge : force le rendu du bouton de toggle ── */
     button[kind="header"] {
         z-index: 999999 !important;
         position: relative !important;
     }
-
-    /* ── Mobile : s'assure que la sidebar ouverte couvre bien l'écran ── */
     @media (max-width: 768px) {
         [data-testid="stSidebar"] {
             width: 80vw !important;
             min-width: 250px !important;
             z-index: 999999 !important;
         }
-        /* Overlay sombre derrière la sidebar sur mobile */
         [data-testid="stSidebarContent"] {
             overflow-y: auto !important;
         }
     }
     </style>
     """, unsafe_allow_html=True)
+
 def main():
     inject_particles_animation()
     load_css()
@@ -893,12 +1161,10 @@ def main():
         if page == "Direction artistique":
             st.markdown('<div class="sb-label">Accès</div>', unsafe_allow_html=True)
             access_type = st.radio("", ["Équipe design","Direction créative"], label_visibility="collapsed", key="access_radio")
-        if page == "Direction artistique": render_livrables_sidebar(suivi)
+        
         if page == "Direction artistique":
-            df_c = pd.read_csv(DATA_DIR/"candidats.csv"); nb = len(df_c)
-            st.markdown('<div class="sb-label">Export</div>', unsafe_allow_html=True)
-            if nb > 0: st.download_button(label=f"📦 Package candidats ({nb})", data=generer_zip_candidats(), file_name=f"promo2k20_{datetime.now().strftime('%Y%m%d')}.zip", mime="application/zip", use_container_width=True)
-            else: st.markdown('<div class="sb-info">Aucun candidat.</div>', unsafe_allow_html=True)
+            render_livrables_sidebar(suivi)
+        
         st.markdown('<div class="sb-spacer"></div>', unsafe_allow_html=True)
         st.markdown('<div class="sb-footer"><span class="sb-footer-name">Junior Lecco</span><div class="sb-footer-roles">Graphic Designer · Motion Designer<br>UXP Developer · 3D Artist</div></div>', unsafe_allow_html=True)
 
