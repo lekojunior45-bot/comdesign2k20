@@ -12,10 +12,16 @@ CHANGEMENTS v15 :
 """
 import streamlit as st
 import pandas as pd
-import os, json, uuid, base64, zipfile, io, re
-from datetime import datetime
+import os, json, uuid, base64, zipfile, io, re, hmac, hashlib, time
+from datetime import datetime, timedelta
 from groq import Groq
 from pathlib import Path
+
+try:
+    import extra_streamlit_components as stx
+    COOKIES_AVAILABLE = True
+except ImportError:
+    COOKIES_AVAILABLE = False
 
 # ══════════════════════════════════════════
 # SUPABASE CLIENT
@@ -221,7 +227,18 @@ init_data_files()
 # CANDIDATS — SUPABASE (avec fallback CSV local)
 # ══════════════════════════════════════════
 CANDIDATS_FILE = DATA_DIR / "candidats.csv"
-CANDIDATS_COLS = ["id","nom","prenom","telephone","matricule","sujet_memoire","jour","heure","photo_url","logo_url","statut"]
+CANDIDATS_COLS = ["id","nom","prenom","telephone","matricule","sujet_memoire","jour","heure",
+                   "photo_backdrop_url","photo_flyer_url","logos_urls","photo_url","logo_url","statut"]
+
+def parse_logos_urls(raw) -> list:
+    """Parse le champ logos_urls (JSON string) en liste Python."""
+    if raw is None: return []
+    if isinstance(raw, list): return raw
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except (json.JSONDecodeError, TypeError):
+        return []
 
 def normaliser_telephone(tel) -> str:
     if tel is None: return ""
@@ -287,34 +304,40 @@ def sauver_candidats(df: pd.DataFrame):
     df.to_csv(CANDIDATS_FILE, index=False)
 
 def ajouter_candidat(nom, prenom, telephone, matricule, sujet,
-                     photo_bytes=None, logo_bytes=None):
-    """Ajoute un candidat dans Supabase, fallback CSV."""
+                     photo_backdrop_bytes=None, photo_flyer_bytes=None, logos_bytes_list=None):
+    """Ajoute un candidat dans Supabase, fallback CSV.
+    photo_backdrop_bytes : photo principale (obligatoire côté UI)
+    photo_flyer_bytes    : photo dédiée au flyer (optionnelle — reprend le backdrop si absente)
+    logos_bytes_list     : liste de bytes, un ou plusieurs logos (optionnel)
+    """
     telephone = normaliser_telephone(telephone)
     nid = str(uuid.uuid4())[:8]
-
-    photo_url = ""
-    logo_url  = ""
+    logos_bytes_list = logos_bytes_list or []
 
     sb = get_supabase()
+    photo_backdrop_url, photo_flyer_url, logos_urls = "", "", []
+
     if sb:
-        # Upload des images dans Supabase Storage
-        if photo_bytes:
-            photo_url = upload_image_supabase(photo_bytes, f"{nid}_photo.jpg", "photos")
-        if logo_bytes:
-            logo_url = upload_image_supabase(logo_bytes, f"{nid}_logo.jpg", "photos")
+        if photo_backdrop_bytes:
+            photo_backdrop_url = upload_image_supabase(photo_backdrop_bytes, f"{nid}_backdrop.jpg", "photos")
+        if photo_flyer_bytes:
+            photo_flyer_url = upload_image_supabase(photo_flyer_bytes, f"{nid}_flyer.jpg", "photos")
+        else:
+            photo_flyer_url = photo_backdrop_url  # même photo par défaut
+        for idx, lb in enumerate(logos_bytes_list):
+            url = upload_image_supabase(lb, f"{nid}_logo_{idx}.jpg", "photos")
+            if url: logos_urls.append(url)
 
         try:
             sb.table("candidats").insert({
-                "id": nid,
-                "nom": nom,
-                "prenom": prenom,
-                "telephone": telephone,
-                "matricule": matricule,
-                "sujet_memoire": sujet,
-                "jour": "",
-                "heure": "",
-                "photo_url": photo_url,
-                "logo_url": logo_url,
+                "id": nid, "nom": nom, "prenom": prenom,
+                "telephone": telephone, "matricule": matricule,
+                "sujet_memoire": sujet, "jour": "", "heure": "",
+                "photo_backdrop_url": photo_backdrop_url,
+                "photo_flyer_url": photo_flyer_url,
+                "logos_urls": json.dumps(logos_urls),
+                "photo_url": photo_backdrop_url,   # rétro-compatibilité
+                "logo_url": logos_urls[0] if logos_urls else "",
                 "statut": "en attente"
             }).execute()
             return nid
@@ -322,40 +345,52 @@ def ajouter_candidat(nom, prenom, telephone, matricule, sujet,
             st.error(f"❌ Erreur Supabase : {e}")
 
     # Fallback local
-    photo_path = ""
-    logo_path  = ""
-    if photo_bytes:
-        photo_path = str(PHOTOS_DIR / f"{nid}.jpg")
-        with open(photo_path, "wb") as f: f.write(photo_bytes)
-    if logo_bytes:
-        logo_path = str(PHOTOS_DIR / f"{nid}_logo.jpg")
-        with open(logo_path, "wb") as f: f.write(logo_bytes)
+    photo_backdrop_path, photo_flyer_path, logos_paths = "", "", []
+    if photo_backdrop_bytes:
+        photo_backdrop_path = str(PHOTOS_DIR / f"{nid}_backdrop.jpg")
+        with open(photo_backdrop_path, "wb") as f: f.write(photo_backdrop_bytes)
+    if photo_flyer_bytes:
+        photo_flyer_path = str(PHOTOS_DIR / f"{nid}_flyer.jpg")
+        with open(photo_flyer_path, "wb") as f: f.write(photo_flyer_bytes)
+    else:
+        photo_flyer_path = photo_backdrop_path
+    for idx, lb in enumerate(logos_bytes_list):
+        p = str(PHOTOS_DIR / f"{nid}_logo_{idx}.jpg")
+        with open(p, "wb") as f: f.write(lb)
+        logos_paths.append(p)
 
     df = charger_candidats()
     df = pd.concat([df, pd.DataFrame([{
         "id": nid, "nom": nom, "prenom": prenom,
         "telephone": telephone, "matricule": matricule,
         "sujet_memoire": sujet, "jour": "", "heure": "",
-        "photo_url": photo_path, "logo_url": logo_path,
+        "photo_backdrop_url": photo_backdrop_path,
+        "photo_flyer_url": photo_flyer_path,
+        "logos_urls": json.dumps(logos_paths),
+        "photo_url": photo_backdrop_path, "logo_url": logos_paths[0] if logos_paths else "",
         "statut": "en attente"
     }])], ignore_index=True)
     sauver_candidats(df)
     return nid
 
-def modifier_candidat(telephone_original, nom, prenom, telephone,
-                       matricule, sujet, new_photo_bytes=None, new_logo_bytes=None):
-    """Modifie un candidat dans Supabase, fallback CSV."""
+def modifier_candidat(telephone_original, nom, prenom, telephone, matricule, sujet,
+                       new_photo_backdrop_bytes=None, new_photo_flyer_bytes=None,
+                       new_logos_bytes_list=None, remove_logos=False):
+    """Modifie un candidat dans Supabase, fallback CSV.
+    new_logos_bytes_list : si fourni (non vide), REMPLACE tous les logos existants.
+    remove_logos : si True, supprime tous les logos sans en re-fournir.
+    """
     telephone_original = normaliser_telephone(telephone_original)
     telephone = normaliser_telephone(telephone)
+    new_logos_bytes_list = new_logos_bytes_list or []
 
     sb = get_supabase()
     if sb:
         try:
-            # Trouver le candidat
-            res = sb.table("candidats").select("id,photo_url,logo_url").eq("telephone", telephone_original).execute()
-            if not res.data:
-                return False
-            cand_id = res.data[-1]["id"]
+            res = sb.table("candidats").select("*").eq("telephone", telephone_original).execute()
+            if not res.data: return False
+            cand = res.data[-1]
+            cand_id = cand["id"]
 
             updates = {
                 "nom": nom, "prenom": prenom,
@@ -363,13 +398,26 @@ def modifier_candidat(telephone_original, nom, prenom, telephone,
                 "sujet_memoire": sujet
             }
 
-            if new_photo_bytes:
-                url = upload_image_supabase(new_photo_bytes, f"{cand_id}_photo.jpg", "photos")
-                if url: updates["photo_url"] = url
+            if new_photo_backdrop_bytes:
+                url = upload_image_supabase(new_photo_backdrop_bytes, f"{cand_id}_backdrop.jpg", "photos")
+                if url:
+                    updates["photo_backdrop_url"] = url
+                    updates["photo_url"] = url
 
-            if new_logo_bytes:
-                url = upload_image_supabase(new_logo_bytes, f"{cand_id}_logo.jpg", "photos")
-                if url: updates["logo_url"] = url
+            if new_photo_flyer_bytes:
+                url = upload_image_supabase(new_photo_flyer_bytes, f"{cand_id}_flyer.jpg", "photos")
+                if url: updates["photo_flyer_url"] = url
+
+            if remove_logos:
+                updates["logos_urls"] = json.dumps([])
+                updates["logo_url"] = ""
+            elif new_logos_bytes_list:
+                logos_urls = []
+                for idx, lb in enumerate(new_logos_bytes_list):
+                    url = upload_image_supabase(lb, f"{cand_id}_logo_{idx}.jpg", "photos")
+                    if url: logos_urls.append(url)
+                updates["logos_urls"] = json.dumps(logos_urls)
+                updates["logo_url"] = logos_urls[0] if logos_urls else ""
 
             sb.table("candidats").update(updates).eq("id", cand_id).execute()
             return True
@@ -378,10 +426,6 @@ def modifier_candidat(telephone_original, nom, prenom, telephone,
 
     # Fallback local
     df = charger_candidats()
-    # Support photo_path ou photo_url selon la colonne disponible
-    photo_col = "photo_url" if "photo_url" in df.columns else "photo_path"
-    logo_col  = "logo_url"  if "logo_url"  in df.columns else "logo_path"
-
     mask = df["telephone"].apply(normaliser_telephone) == telephone_original
     if not mask.any(): return False
     idx = df[mask].index[-1]
@@ -393,14 +437,23 @@ def modifier_candidat(telephone_original, nom, prenom, telephone,
     df.at[idx, "sujet_memoire"] = sujet
 
     cand_id = str(df.at[idx, "id"])
-    if new_photo_bytes:
-        p = str(PHOTOS_DIR / f"{cand_id}.jpg")
-        with open(p, "wb") as f: f.write(new_photo_bytes)
-        df.at[idx, photo_col] = p
-    if new_logo_bytes:
-        p = str(PHOTOS_DIR / f"{cand_id}_logo.jpg")
-        with open(p, "wb") as f: f.write(new_logo_bytes)
-        df.at[idx, logo_col] = p
+    if new_photo_backdrop_bytes:
+        p = str(PHOTOS_DIR / f"{cand_id}_backdrop.jpg")
+        with open(p, "wb") as f: f.write(new_photo_backdrop_bytes)
+        df.at[idx, "photo_backdrop_url"] = p
+    if new_photo_flyer_bytes:
+        p = str(PHOTOS_DIR / f"{cand_id}_flyer.jpg")
+        with open(p, "wb") as f: f.write(new_photo_flyer_bytes)
+        df.at[idx, "photo_flyer_url"] = p
+    if remove_logos:
+        df.at[idx, "logos_urls"] = json.dumps([])
+    elif new_logos_bytes_list:
+        logos_paths = []
+        for i, lb in enumerate(new_logos_bytes_list):
+            p = str(PHOTOS_DIR / f"{cand_id}_logo_{i}.jpg")
+            with open(p, "wb") as f: f.write(lb)
+            logos_paths.append(p)
+        df.at[idx, "logos_urls"] = json.dumps(logos_paths)
 
     sauver_candidats(df)
     return True
@@ -571,28 +624,28 @@ def generer_zip_candidats() -> bytes:
         zf.writestr("candidats_promo2k20.csv", df.to_csv(index=False, encoding="utf-8"))
         for _, row in df.iterrows():
             folder = f"{row.get('prenom','?')} {row.get('nom','?')}/"
+            logos = parse_logos_urls(row.get("logos_urls"))
             lines = [
                 f"Nom: {row.get('nom','')}", f"Prénom: {row.get('prenom','')}",
                 f"Tél: {row.get('telephone','')}", f"Mat: {row.get('matricule','')}",
                 f"Sujet: {row.get('sujet_memoire','')}", f"Statut: {row.get('statut','')}",
-                f"Photo URL: {row.get('photo_url',row.get('photo_path',''))}",
-                f"Logo URL: {row.get('logo_url',row.get('logo_path',''))}",
+                f"Photo Backdrop: {row.get('photo_backdrop_url', row.get('photo_url',''))}",
+                f"Photo Flyer: {row.get('photo_flyer_url','')}",
+                f"Nombre de logos: {len(logos)}",
             ]
             zf.writestr(folder+"fiche.txt", "\n".join(lines))
-            # Photo locale si disponible
-            for col in ["photo_url","photo_path"]:
-                ph = str(row.get(col,""))
-                if ph and Path(ph).exists():
-                    with open(ph,"rb") as img:
-                        zf.writestr(folder+f"portrait{Path(ph).suffix}", img.read())
-                    break
-            # Logo local si disponible
-            for col in ["logo_url","logo_path"]:
-                lg = str(row.get(col,""))
+            # Photo backdrop
+            bp = str(row.get("photo_backdrop_url", row.get("photo_url","")))
+            if bp and Path(bp).exists():
+                with open(bp,"rb") as img: zf.writestr(folder+f"backdrop{Path(bp).suffix}", img.read())
+            # Photo flyer (si différente du backdrop)
+            fp = str(row.get("photo_flyer_url",""))
+            if fp and fp != bp and Path(fp).exists():
+                with open(fp,"rb") as img: zf.writestr(folder+f"flyer{Path(fp).suffix}", img.read())
+            # Tous les logos
+            for i, lg in enumerate(logos):
                 if lg and Path(lg).exists():
-                    with open(lg,"rb") as img:
-                        zf.writestr(folder+f"logo{Path(lg).suffix}", img.read())
-                    break
+                    with open(lg,"rb") as img: zf.writestr(folder+f"logo_{i+1}{Path(lg).suffix}", img.read())
     buf.seek(0)
     return buf.getvalue()
 
@@ -715,6 +768,71 @@ def load_css():
     .gen-block{background:#0a1628;border:1px solid rgba(14,165,233,.25);border-left:3px solid #0ea5e9;border-radius:12px;padding:14px 18px;margin:10px 0;font-size:.8rem;color:#e0f2fe;line-height:1.7;white-space:pre-wrap;}
     .stAppDeployButton{display:none!important;}
     #MainMenu{visibility:hidden!important;}footer{visibility:hidden!important;}
+
+    /* ═══ CARTES D'UPLOAD PREMIUM (multi-médias) ═══ */
+    .upload-card{
+        background:linear-gradient(180deg,rgba(124,58,237,.06),rgba(14,165,233,.03));
+        border:1px solid rgba(167,139,250,.18);
+        border-radius:16px; padding:18px 20px 14px 20px; margin-bottom:14px;
+        position:relative; overflow:hidden;
+        transition:border-color .25s ease, box-shadow .25s ease;
+    }
+    .upload-card::before{
+        content:''; position:absolute; top:0; left:0; width:100%; height:2px;
+        background:linear-gradient(90deg,#7c3aed,#0ea5e9,#7c3aed);
+        background-size:200% auto; animation:shimmerLine 4s linear infinite;
+    }
+    @keyframes shimmerLine{0%{background-position:0% 0;}100%{background-position:200% 0;}}
+    .upload-card:hover{border-color:rgba(167,139,250,.4); box-shadow:0 6px 24px rgba(124,58,237,.12);}
+    .upload-card-header{display:flex;align-items:center;gap:10px;margin-bottom:4px;}
+    .upload-card-icon{
+        width:34px;height:34px;border-radius:10px;flex-shrink:0;
+        background:linear-gradient(135deg,#7c3aed,#0ea5e9);
+        display:flex;align-items:center;justify-content:center;font-size:1rem;
+        box-shadow:0 3px 10px rgba(124,58,237,.35);
+    }
+    .upload-card-title{font-family:'Syne',sans-serif;font-weight:700;font-size:.92rem;color:#F0F0FA;}
+    .upload-card-sub{font-size:.68rem;color:#7c85ad;margin-top:1px;}
+    .upload-card-badge{
+        margin-left:auto; font-size:.6rem; font-weight:700; letter-spacing:.06em;
+        padding:2px 9px; border-radius:100px; text-transform:uppercase;
+    }
+    .upload-card-badge.required{background:rgba(239,68,68,.12);color:#fca5a5;border:1px solid rgba(239,68,68,.25);}
+    .upload-card-badge.optional{background:rgba(148,163,184,.1);color:#94a3b8;border:1px solid rgba(148,163,184,.2);}
+
+    /* Zone de dépôt Streamlit — surcouche premium */
+    [data-testid="stFileUploaderDropzone"]{
+        background:rgba(10,10,22,.55)!important;
+        border:1.5px dashed rgba(124,58,237,.35)!important;
+        border-radius:12px!important;
+        transition:border-color .2s ease, background .2s ease;
+    }
+    [data-testid="stFileUploaderDropzone"]:hover{
+        border-color:#a78bfa!important;
+        background:rgba(124,58,237,.06)!important;
+    }
+
+    /* Toggle "même photo" */
+    .same-photo-toggle{
+        display:flex;align-items:center;gap:8px;
+        background:rgba(14,165,233,.06); border:1px solid rgba(14,165,233,.18);
+        border-radius:10px; padding:8px 12px; margin-bottom:10px; font-size:.75rem; color:#7dd3fc;
+    }
+
+    /* Galerie de logos (aperçu grille) */
+    .logo-gallery{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;}
+    .logo-thumb{
+        width:56px;height:56px;border-radius:10px;overflow:hidden;
+        border:1px solid rgba(167,139,250,.25); background:#161628;
+        display:flex;align-items:center;justify-content:center;
+    }
+    .logo-thumb img{width:100%;height:100%;object-fit:cover;}
+
+    /* Progression étapes premium */
+    .step-progress{display:flex;gap:5px;margin-bottom:14px;}
+    .step-dot{height:4px;flex:1;border-radius:100px;background:rgba(255,255,255,.08);transition:background .3s ease;}
+    .step-dot.active{background:linear-gradient(90deg,#7c3aed,#a855f7);}
+    .step-dot.done{background:#10b981;}
     </style>
     """, unsafe_allow_html=True)
 
@@ -776,17 +894,27 @@ def afficher_profils_candidats(designer_view: bool = False):
     st.caption(f"{len(df)} candidat(s)")
     for _, row in df.iterrows():
         c_img, c_info = st.columns([1,4])
+        backdrop_src = get_image_src(str(row.get("photo_backdrop_url", row.get("photo_url",""))))
         with c_img:
-            photo_src = get_image_src(str(row.get("photo_url", row.get("photo_path",""))))
-            if photo_src:
-                st.image(photo_src, width=72)
+            if backdrop_src:
+                st.image(backdrop_src, width=72)
             else:
                 st.markdown('<div style="width:72px;height:72px;border-radius:10px;background:#161628;border:1px solid rgba(167,139,250,.22);display:flex;align-items:center;justify-content:center;">👤</div>', unsafe_allow_html=True)
         with c_info:
             if designer_view:
-                logo_src = get_image_src(str(row.get("logo_url", row.get("logo_path",""))))
-                logo_html = ' · <span style="font-size:.65rem;">🏢 Logo présent</span>' if logo_src else ''
-                st.markdown(f'<div class="candidat-card"><div class="candidat-name">{row["prenom"]} {row["nom"]}</div><div class="candidat-meta">📞 {row["telephone"]} · 🎓 {row["matricule"]}{logo_html}</div><div class="candidat-sujet">📝 {row["sujet_memoire"]}</div></div>', unsafe_allow_html=True)
+                flyer_src = get_image_src(str(row.get("photo_flyer_url","")))
+                logos = parse_logos_urls(row.get("logos_urls"))
+                badges = []
+                if flyer_src and flyer_src != backdrop_src: badges.append('<span style="font-size:.65rem;">🖼️ Flyer dédié</span>')
+                if logos: badges.append(f'<span style="font-size:.65rem;">🏢 {len(logos)} logo(s)</span>')
+                badges_html = (' · ' + ' · '.join(badges)) if badges else ''
+                st.markdown(f'<div class="candidat-card"><div class="candidat-name">{row["prenom"]} {row["nom"]}</div><div class="candidat-meta">📞 {row["telephone"]} · 🎓 {row["matricule"]}{badges_html}</div><div class="candidat-sujet">📝 {row["sujet_memoire"]}</div></div>', unsafe_allow_html=True)
+                if logos:
+                    cols = st.columns(min(len(logos), 6))
+                    for i, lg in enumerate(logos[:6]):
+                        with cols[i]:
+                            src = get_image_src(lg)
+                            if src: st.image(src, width=48)
             else:
                 st.markdown(f'<div class="candidat-card"><div class="candidat-name">{row["prenom"]} {row["nom"]}</div><div class="candidat-sujet">📝 {row["sujet_memoire"]}</div></div>', unsafe_allow_html=True)
 
@@ -1001,8 +1129,8 @@ def page_donnees():
                 if candidat_existe(tel): rep="⚠️ Numéro existant. Utilise la modification ou change de numéro."; st.session_state.don_etape=None; st.session_state.don_temp={}
                 else: st.session_state.don_temp["telephone"]=tel; st.session_state.don_etape="matricule"; rep="✅\n**Étape 4/6 — Matricule ?**"
             elif etape == "matricule": st.session_state.don_temp["matricule"]=prompt.upper(); st.session_state.don_etape="sujet"; rep="✅\n**Étape 5/6 — Sujet de mémoire ?**"
-            elif etape == "sujet": st.session_state.don_temp["sujet"]=prompt; st.session_state.don_etape="photo"; rep="📝\n**Étape 6/6 — Photo portrait**\n👇 Téléverse via le widget ci-dessous, puis clique sur **Enregistrer**."
-            elif etape == "photo": rep="📸 Charge ta photo via le widget et clique sur **Enregistrer**."
+            elif etape == "sujet": st.session_state.don_temp["sujet"]=prompt; st.session_state.don_etape="photo"; rep="📝\n**Étape 6/6 — Tes visuels**\n👇 Renseigne tes photos et logo(s) via les cartes ci-dessous, puis clique sur **Enregistrer**."
+            elif etape == "photo": rep="📸 Complète les cartes visuelles ci-dessous et clique sur **Enregistrer**."
             st.session_state.don_msgs.append({"role":"assistant","content":rep})
             st.rerun()
         else:
@@ -1019,29 +1147,97 @@ def page_donnees():
 
     if st.session_state.get("don_etape") == "photo":
         st.markdown("---")
-        c_up, c_prev = st.columns([2,1])
-        with c_up:
-            uploaded_photo = st.file_uploader("📸 Photo portrait (JPG/PNG)", type=["jpg","jpeg","png"], key="photo_upload")
-            if uploaded_photo: st.session_state.don_photo = uploaded_photo.getvalue(); st.success("✅ Photo chargée")
-            st.markdown("---")
-            st.caption("🏢 Optionnel : Logo de votre entreprise")
-            uploaded_logo = st.file_uploader("Logo entreprise (JPG/PNG)", type=["jpg","jpeg","png"], key="logo_upload")
-            if uploaded_logo: st.session_state.don_logo = uploaded_logo.getvalue(); st.success("✅ Logo chargé")
-        with c_prev:
-            if st.session_state.get("don_photo"): st.image(st.session_state.don_photo, width=100, caption="Aperçu photo")
-            if st.session_state.get("don_logo"): st.image(st.session_state.don_logo, width=80, caption="Aperçu logo")
 
+        # ─── CARTE 1 : PHOTO BACKDROP (obligatoire) ───
+        st.markdown("""
+        <div class="upload-card">
+            <div class="upload-card-header">
+                <div class="upload-card-icon">🖼️</div>
+                <div>
+                    <div class="upload-card-title">Photo pour le Backdrop</div>
+                    <div class="upload-card-sub">Ton portrait principal, affiché en grand format</div>
+                </div>
+                <span class="upload-card-badge required">Obligatoire</span>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+        c_up1, c_prev1 = st.columns([2,1])
+        with c_up1:
+            uploaded_backdrop = st.file_uploader("Photo backdrop", type=["jpg","jpeg","png"], key="backdrop_upload", label_visibility="collapsed")
+            if uploaded_backdrop:
+                st.session_state.don_photo_backdrop = uploaded_backdrop.getvalue()
+                st.success("✅ Photo backdrop chargée")
+        with c_prev1:
+            if st.session_state.get("don_photo_backdrop"):
+                st.image(st.session_state.don_photo_backdrop, width=100)
+
+        # ─── CARTE 2 : PHOTO FLYER (optionnelle) ───
+        st.markdown("""
+        <div class="upload-card">
+            <div class="upload-card-header">
+                <div class="upload-card-icon">📇</div>
+                <div>
+                    <div class="upload-card-title">Photo pour le Flyer</div>
+                    <div class="upload-card-sub">Peut être différente du backdrop (cadrage plus serré, tenue différente…)</div>
+                </div>
+                <span class="upload-card-badge optional">Optionnel</span>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+        meme_photo = st.checkbox("↩️ Utiliser la même photo que le backdrop", value=True, key="meme_photo_flyer")
+        if not meme_photo:
+            c_up2, c_prev2 = st.columns([2,1])
+            with c_up2:
+                uploaded_flyer = st.file_uploader("Photo flyer", type=["jpg","jpeg","png"], key="flyer_upload", label_visibility="collapsed")
+                if uploaded_flyer:
+                    st.session_state.don_photo_flyer = uploaded_flyer.getvalue()
+                    st.success("✅ Photo flyer chargée")
+            with c_prev2:
+                if st.session_state.get("don_photo_flyer"):
+                    st.image(st.session_state.don_photo_flyer, width=100)
+        else:
+            st.session_state.don_photo_flyer = None
+
+        # ─── CARTE 3 : LOGOS ENTREPRISE (multiples, optionnels) ───
+        st.markdown("""
+        <div class="upload-card">
+            <div class="upload-card-header">
+                <div class="upload-card-icon">🏢</div>
+                <div>
+                    <div class="upload-card-title">Logo(s) d'entreprise</div>
+                    <div class="upload-card-sub">Tu peux en ajouter plusieurs (stage, employeur, sponsor…)</div>
+                </div>
+                <span class="upload-card-badge optional">Optionnel</span>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+        uploaded_logos = st.file_uploader(
+            "Logos entreprise", type=["jpg","jpeg","png"],
+            accept_multiple_files=True, key="logos_upload", label_visibility="collapsed"
+        )
+        if uploaded_logos:
+            st.session_state.don_logos = [f.getvalue() for f in uploaded_logos]
+            st.markdown(f'<div class="logo-gallery">' + "".join(
+                f'<div class="logo-thumb"><img src="data:image/jpeg;base64,{base64.b64encode(lb).decode()}"/></div>'
+                for lb in st.session_state.don_logos
+            ) + '</div>', unsafe_allow_html=True)
+            st.caption(f"✅ {len(uploaded_logos)} logo(s) chargé(s)")
+
+        st.markdown("<br>", unsafe_allow_html=True)
         if st.button("💾 Enregistrer mon inscription", use_container_width=True, key="btn_save_reg"):
-            if st.session_state.get("don_photo"):
+            if st.session_state.get("don_photo_backdrop"):
                 temp = st.session_state.don_temp
                 if all(temp.get(c) for c in ["nom","prenom","telephone","matricule","sujet"]):
                     with st.spinner("Enregistrement en cours…"):
-                        logo_data = st.session_state.get("don_logo")
+                        flyer_data = None if meme_photo else st.session_state.get("don_photo_flyer")
+                        logos_data = st.session_state.get("don_logos", [])
                         ajouter_candidat(temp["nom"],temp["prenom"],temp["telephone"],
                                          temp["matricule"],temp["sujet"],
-                                         st.session_state.don_photo, logo_data)
+                                         st.session_state.don_photo_backdrop, flyer_data, logos_data)
                     st.session_state.don_etape = None; st.session_state.don_temp = {}
-                    st.session_state.don_photo = None; st.session_state.don_logo = None
+                    st.session_state.don_photo_backdrop = None
+                    st.session_state.don_photo_flyer = None
+                    st.session_state.don_logos = []
                     st.session_state.candidat_tel = temp["telephone"]
                     st.session_state.reg_complete = True
                     log_visiteur("Candidat","inscription_complete",temp["nom"]+" "+temp["prenom"])
@@ -1049,7 +1245,7 @@ def page_donnees():
                     st.session_state.don_msgs.append({"role":"assistant","content":f"🎉 **Inscription complète, {temp['prenom']} !**\n\nDonnées enregistrées avec succès. Je reste à ta disposition 😊"})
                     st.rerun()
                 else: st.error("Données incomplètes.")
-            else: st.error("Photo manquante.")
+            else: st.error("Photo backdrop manquante.")
 
     with st.expander("🗓️ Planning des soutenances", expanded=False):
         pl = obtenir_planning()
@@ -1082,30 +1278,73 @@ def page_donnees():
             tel_modif_norm = normaliser_telephone(tel_modif)
             cand = get_candidat_par_telephone(tel_modif_norm)
             if cand is not None:
-                photo_src = get_image_src(str(cand.get("photo_url", cand.get("photo_path",""))))
-                if photo_src: st.image(photo_src, width=80, caption="Photo actuelle")
-                else: st.caption("📸 Aucune photo enregistrée.")
-                logo_src = get_image_src(str(cand.get("logo_url", cand.get("logo_path",""))))
-                if logo_src: st.image(logo_src, width=70, caption="Logo actuel")
+                backdrop_src = get_image_src(str(cand.get("photo_backdrop_url", cand.get("photo_url",""))))
+                flyer_src    = get_image_src(str(cand.get("photo_flyer_url","")))
+                logos_actuels = parse_logos_urls(cand.get("logos_urls"))
+
+                c_th1, c_th2 = st.columns(2)
+                with c_th1:
+                    if backdrop_src: st.image(backdrop_src, width=90, caption="Backdrop actuel")
+                    else: st.caption("📸 Aucun backdrop enregistré.")
+                with c_th2:
+                    if flyer_src and flyer_src != backdrop_src: st.image(flyer_src, width=90, caption="Flyer actuel")
+                    else: st.caption("📇 Flyer = même photo que backdrop")
+                if logos_actuels:
+                    st.caption(f"🏢 {len(logos_actuels)} logo(s) actuellement enregistré(s)")
+                    st.markdown('<div class="logo-gallery">' + "".join(
+                        f'<div class="logo-thumb"><img src="{get_image_src(lg)}"/></div>' for lg in logos_actuels
+                    ) + '</div>', unsafe_allow_html=True)
+
                 with st.form("modif_form"):
                     nn = st.text_input("Nom", value=cand.get("nom",""))
                     np_ = st.text_input("Prénom", value=cand.get("prenom",""))
                     nt = st.text_input("Téléphone", value=str(cand.get("telephone","")))
                     nm = st.text_input("Matricule", value=cand.get("matricule",""))
                     ns = st.text_area("Sujet de mémoire", value=cand.get("sujet_memoire",""))
-                    st.markdown("**📸 Mettre à jour la photo (optionnel)**")
-                    new_photo = st.file_uploader("Nouvelle photo", type=["jpg","jpeg","png"], key="modif_photo_upload")
-                    st.markdown("**🏢 Mettre à jour le logo entreprise (optionnel)**")
-                    new_logo = st.file_uploader("Nouveau logo", type=["jpg","jpeg","png"], key="modif_logo_upload")
+
+                    st.markdown("""
+                    <div class="upload-card">
+                        <div class="upload-card-header">
+                            <div class="upload-card-icon">🖼️</div>
+                            <div><div class="upload-card-title">Nouvelle photo Backdrop</div>
+                            <div class="upload-card-sub">Laisse vide pour conserver l'actuelle</div></div>
+                        </div>
+                    </div>""", unsafe_allow_html=True)
+                    new_backdrop = st.file_uploader("Backdrop", type=["jpg","jpeg","png"], key="modif_backdrop_upload", label_visibility="collapsed")
+
+                    st.markdown("""
+                    <div class="upload-card">
+                        <div class="upload-card-header">
+                            <div class="upload-card-icon">📇</div>
+                            <div><div class="upload-card-title">Nouvelle photo Flyer</div>
+                            <div class="upload-card-sub">Laisse vide pour conserver l'actuelle</div></div>
+                        </div>
+                    </div>""", unsafe_allow_html=True)
+                    new_flyer = st.file_uploader("Flyer", type=["jpg","jpeg","png"], key="modif_flyer_upload", label_visibility="collapsed")
+
+                    st.markdown("""
+                    <div class="upload-card">
+                        <div class="upload-card-header">
+                            <div class="upload-card-icon">🏢</div>
+                            <div><div class="upload-card-title">Logo(s) d'entreprise</div>
+                            <div class="upload-card-sub">Un nouvel envoi remplace tous les logos existants</div></div>
+                        </div>
+                    </div>""", unsafe_allow_html=True)
+                    new_logos = st.file_uploader("Logos", type=["jpg","jpeg","png"], accept_multiple_files=True, key="modif_logos_upload", label_visibility="collapsed")
+                    supprimer_logos = st.checkbox("🗑️ Supprimer tous mes logos existants (sans en ajouter de nouveaux)")
+
                     if st.form_submit_button("✅ Valider la modification"):
                         nt_norm = normaliser_telephone(nt)
                         if nt_norm != tel_modif_norm and candidat_existe(nt_norm):
                             st.error("⚠️ Ce numéro est déjà utilisé par un autre candidat.")
                         else:
-                            photo_bytes = new_photo.getvalue() if new_photo is not None else None
-                            logo_bytes  = new_logo.getvalue()  if new_logo  is not None else None
+                            backdrop_bytes = new_backdrop.getvalue() if new_backdrop is not None else None
+                            flyer_bytes    = new_flyer.getvalue()    if new_flyer    is not None else None
+                            logos_bytes    = [f.getvalue() for f in new_logos] if new_logos else []
                             with st.spinner("Mise à jour en cours…"):
-                                ok = modifier_candidat(tel_modif_norm,nn,np_,nt_norm,nm,ns,photo_bytes,logo_bytes)
+                                ok = modifier_candidat(tel_modif_norm,nn,np_,nt_norm,nm,ns,
+                                                       backdrop_bytes, flyer_bytes, logos_bytes,
+                                                       remove_logos=supprimer_logos)
                             if ok:
                                 st.session_state.candidat_tel = nt_norm
                                 st.session_state.show_modif = False
@@ -1119,6 +1358,16 @@ def page_donnees():
 def check_access(pwd_key: str, btn_key: str, label: str) -> bool:
     session_key = f"auth_{pwd_key}"
     if st.session_state.get(session_key): return True
+
+    # ─── Auto-connexion via cookie signé (Équipe design / Direction créative) ───
+    eligible_cookie = COOKIES_AVAILABLE and pwd_key in COOKIE_ROLES
+    if eligible_cookie:
+        cookies = load_browser_cookies()
+        token = cookies.get(f"auryon_auth_{pwd_key}")
+        if token and verify_auth_token(token, pwd_key):
+            st.session_state[session_key] = True
+            return True
+
     ref = get_secret_value(pwd_key)
     if not ref: st.error(f"Config manquante : {pwd_key}"); return False
     st.markdown(
@@ -1136,8 +1385,21 @@ def check_access(pwd_key: str, btn_key: str, label: str) -> bool:
         'Plateforme active</div></div>', unsafe_allow_html=True
     )
     pwd = st.text_input(label, type="password", key=f"inp_{btn_key}")
+    remember = False
+    if eligible_cookie:
+        remember = st.checkbox("🔒 Se souvenir de moi sur cet appareil (30 jours)", value=True, key=f"remember_{btn_key}")
     if st.button("Accéder", key=f"btn_{btn_key}", use_container_width=True):
-        if pwd == ref: st.session_state[session_key] = True; log_visiteur("Authentification","acces_granted",pwd_key); st.rerun()
+        if pwd == ref:
+            st.session_state[session_key] = True
+            if remember and eligible_cookie:
+                cm = get_cookie_manager()
+                if cm:
+                    token = generate_auth_token(pwd_key)
+                    cm.set(f"auryon_auth_{pwd_key}", token,
+                           expires_at=datetime.now() + timedelta(days=30),
+                           key=f"set_{btn_key}")
+            log_visiteur("Authentification","acces_granted",pwd_key)
+            st.rerun()
         else: st.error("Identifiant incorrect")
     return False
 
@@ -1150,12 +1412,70 @@ def fix_sidebar_visibility():
     </style>""", unsafe_allow_html=True)
 
 # ══════════════════════════════════════════
+# CONNEXION PERSISTANTE — Direction Artistique (cookie signé)
+# ══════════════════════════════════════════
+COOKIE_ROLES = ("TEAM_PASSWORD", "LEAD_PASSWORD")  # rôles éligibles au "se souvenir de moi"
+
+def get_cookie_manager():
+    """Instance unique du CookieManager, mise en cache pour toute la session."""
+    if not COOKIES_AVAILABLE: return None
+    if "cookie_manager" not in st.session_state:
+        st.session_state.cookie_manager = stx.CookieManager(key="auryon_cookie_manager")
+    return st.session_state.cookie_manager
+
+def load_browser_cookies():
+    """Charge tous les cookies une seule fois par run (évite les appels multiples)."""
+    if "_browser_cookies" in st.session_state:
+        return st.session_state["_browser_cookies"]
+    cm = get_cookie_manager()
+    cookies = cm.get_all() if cm else {}
+    st.session_state["_browser_cookies"] = cookies or {}
+    return st.session_state["_browser_cookies"]
+
+def generate_auth_token(role: str) -> str:
+    """Génère un jeton signé (HMAC) valable 30 jours pour un rôle donné."""
+    secret = get_secret_value("COOKIE_SECRET", "auryon-default-secret-a-changer")
+    expiry = int(time.time()) + 30*24*3600
+    payload = f"{role}|{expiry}"
+    sig = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode(f"{payload}|{sig}".encode()).decode()
+
+def verify_auth_token(token: str, expected_role: str) -> bool:
+    """Vérifie la signature et l'expiration d'un jeton de cookie."""
+    try:
+        secret = get_secret_value("COOKIE_SECRET", "auryon-default-secret-a-changer")
+        decoded = base64.urlsafe_b64decode(token.encode()).decode()
+        role, expiry, sig = decoded.split("|")
+        if role != expected_role: return False
+        if int(time.time()) > int(expiry): return False
+        payload = f"{role}|{expiry}"
+        expected_sig = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, expected_sig)
+    except Exception:
+        return False
+
+def logout(pwd_key: str):
+    """Déconnecte l'utilisateur : efface la session ET le cookie de mémorisation."""
+    session_key = f"auth_{pwd_key}"
+    st.session_state[session_key] = False
+    cm = get_cookie_manager()
+    if cm:
+        try:
+            cm.delete(f"auryon_auth_{pwd_key}", key=f"del_{pwd_key}")
+        except Exception:
+            pass
+    log_visiteur("Authentification","deconnexion",pwd_key)
+    st.rerun()
+
+# ══════════════════════════════════════════
 # MAIN
 # ══════════════════════════════════════════
 def main():
     inject_particles_animation()
     load_css()
     fix_sidebar_visibility()
+    if COOKIES_AVAILABLE:
+        load_browser_cookies()
     suivi = mettre_a_jour_suivi()
 
     with st.sidebar:
@@ -1178,6 +1498,14 @@ def main():
             access_type = st.radio("", ["Équipe design","Direction créative"], label_visibility="collapsed", key="access_radio")
         if page == "Direction artistique":
             render_livrables_sidebar(suivi)
+
+            # Bouton de déconnexion — visible seulement si connecté
+            pwd_key_actif = "LEAD_PASSWORD" if access_type == "Direction créative" else "TEAM_PASSWORD"
+            if st.session_state.get(f"auth_{pwd_key_actif}"):
+                st.markdown('<div class="sb-label">Session</div>', unsafe_allow_html=True)
+                if st.button("🚪 Se déconnecter", key="btn_logout", use_container_width=True):
+                    logout(pwd_key_actif)
+
         st.markdown('<div class="sb-spacer"></div>', unsafe_allow_html=True)
         st.markdown('<div class="sb-footer"><span class="sb-footer-name">Junior Lecco</span><div class="sb-footer-roles">Graphic Designer · Motion Designer<br>UXP Developer · 3D Artist</div></div>', unsafe_allow_html=True)
 
