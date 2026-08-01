@@ -2,3 +2,4 @@ streamlit
 supabase
 groq
 pandas
+extra-streamlit-components
