@@ -13,6 +13,7 @@ CHANGEMENTS v15 :
 import streamlit as st
 import pandas as pd
 import os, json, uuid, base64, zipfile, io, re, hmac, hashlib, time
+import urllib.request
 from datetime import datetime, timedelta
 from groq import Groq
 from pathlib import Path
@@ -617,6 +618,12 @@ def demarrer_livrable(nom: str):
 # ══════════════════════════════════════════
 # ZIP CANDIDATS
 # ══════════════════════════════════════════
+def guess_extension(url_or_path: str, default: str = ".jpg") -> str:
+    """Détermine l'extension de fichier, en ignorant les éventuels paramètres d'URL."""
+    if not url_or_path: return default
+    suffix = Path(url_or_path.split("?")[0]).suffix
+    return suffix if suffix else default
+
 def generer_zip_candidats() -> bytes:
     df = charger_candidats()
     buf = io.BytesIO()
@@ -625,27 +632,34 @@ def generer_zip_candidats() -> bytes:
         for _, row in df.iterrows():
             folder = f"{row.get('prenom','?')} {row.get('nom','?')}/"
             logos = parse_logos_urls(row.get("logos_urls"))
+            bp = str(row.get("photo_backdrop_url", row.get("photo_url","")))
+            fp = str(row.get("photo_flyer_url",""))
             lines = [
                 f"Nom: {row.get('nom','')}", f"Prénom: {row.get('prenom','')}",
                 f"Tél: {row.get('telephone','')}", f"Mat: {row.get('matricule','')}",
                 f"Sujet: {row.get('sujet_memoire','')}", f"Statut: {row.get('statut','')}",
-                f"Photo Backdrop: {row.get('photo_backdrop_url', row.get('photo_url',''))}",
-                f"Photo Flyer: {row.get('photo_flyer_url','')}",
+                f"Photo Backdrop: {bp}",
+                f"Photo Flyer: {fp}",
                 f"Nombre de logos: {len(logos)}",
             ]
             zf.writestr(folder+"fiche.txt", "\n".join(lines))
+
             # Photo backdrop
-            bp = str(row.get("photo_backdrop_url", row.get("photo_url","")))
-            if bp and Path(bp).exists():
-                with open(bp,"rb") as img: zf.writestr(folder+f"backdrop{Path(bp).suffix}", img.read())
+            bp_bytes = fetch_media_bytes(bp)
+            if bp_bytes:
+                zf.writestr(folder+f"backdrop{guess_extension(bp)}", bp_bytes)
+
             # Photo flyer (si différente du backdrop)
-            fp = str(row.get("photo_flyer_url",""))
-            if fp and fp != bp and Path(fp).exists():
-                with open(fp,"rb") as img: zf.writestr(folder+f"flyer{Path(fp).suffix}", img.read())
+            if fp and fp != bp:
+                fp_bytes = fetch_media_bytes(fp)
+                if fp_bytes:
+                    zf.writestr(folder+f"flyer{guess_extension(fp)}", fp_bytes)
+
             # Tous les logos
             for i, lg in enumerate(logos):
-                if lg and Path(lg).exists():
-                    with open(lg,"rb") as img: zf.writestr(folder+f"logo_{i+1}{Path(lg).suffix}", img.read())
+                lg_bytes = fetch_media_bytes(lg)
+                if lg_bytes:
+                    zf.writestr(folder+f"logo_{i+1}{guess_extension(lg)}", lg_bytes)
     buf.seek(0)
     return buf.getvalue()
 
@@ -850,11 +864,15 @@ def contenu_interdit(texte: str) -> bool:
 def call_groq(messages, model=None):
     api_key = get_secret_value("GROQ_API_KEY")
     if not api_key: return "⚠️ Clé API manquante. Vérifie `secrets.toml`."
-    models_to_try = ([model] if model else []) + ["llama-3.1-8b-instant","llama3-8b-8192"]
+    # Modèles actifs sur Groq (août 2026) — llama-3.1-8b-instant et llama3-8b-8192
+    # sont dépréciés/coupés par Groq, d'où la migration vers gpt-oss.
+    # GROQ_MODEL dans secrets.toml permet de surcharger le modèle par défaut sans toucher au code.
+    modele_defaut = get_secret_value("GROQ_MODEL", "openai/gpt-oss-120b")
+    models_to_try = ([model] if model else []) + [modele_defaut, "openai/gpt-oss-20b"]
     for m in models_to_try:
         try:
             return Groq(api_key=api_key).chat.completions.create(
-                model=m, messages=messages, temperature=0.7, timeout=60, max_tokens=1024
+                model=m, messages=messages, temperature=0.4, timeout=60, max_tokens=1024
             ).choices[0].message.content
         except Exception as e:
             if "model" in str(e).lower() or "not found" in str(e).lower(): continue
@@ -887,6 +905,26 @@ def get_image_src(url_or_path: str) -> str:
     if Path(url_or_path).exists():
         return url_or_path
     return ""
+
+def fetch_media_bytes(url_or_path: str):
+    """Récupère les bytes d'une image, que ce soit une URL Supabase (http)
+    ou un chemin local (fallback). Retourne None si indisponible."""
+    if not url_or_path:
+        return None
+    if url_or_path.startswith("http"):
+        try:
+            req = urllib.request.Request(url_or_path, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.read()
+        except Exception:
+            return None
+    p = Path(url_or_path)
+    if p.exists():
+        try:
+            return p.read_bytes()
+        except Exception:
+            return None
+    return None
 
 def afficher_profils_candidats(designer_view: bool = False):
     df = charger_candidats()
@@ -984,6 +1022,7 @@ def page_directeur(lead_mode: bool, suivi: dict):
             "Tu rends des comptes synthétiques : état d'avancement, idées soumises, points de blocage, recommandations.\n"
             "Tu reconnais son autorité décisionnelle.\n\n"
             "RÈGLES\n- Focus 100% visuel & technique.\n- Refus catégorique de tout contenu illicite.\n"
+            "- N'invente JAMAIS d'information (dates, statuts, noms, chiffres). Si tu ne sais pas ou si ce n'est pas dans le journal ci-dessous, dis-le clairement plutôt que de deviner.\n\n"
             f"═══ JOURNAL IDÉES ÉQUIPE ═══\n{resume}\n═══ FIN JOURNAL ═══"
         )
     else:
@@ -992,7 +1031,8 @@ def page_directeur(lead_mode: bool, suivi: dict):
             "Tu es un designer et motion designer. Tu es un responsable bénévole, pas une IA.\n\n"
             "MISSION\nTu encadres les designers. Tu écoutes, tu reformules, tu proposes des ajustements techniques.\n"
             "Tu ne valides JAMAIS seul : 'Je note et je transmets à Junior Lecco pour validation finale.'\n\n"
-            "RÈGLES\n- Focus 100% visuel & technique.\n- Tutoiement avec les designers.\n- Refus catégorique de tout contenu illicite."
+            "RÈGLES\n- Focus 100% visuel & technique.\n- Tutoiement avec les designers.\n- Refus catégorique de tout contenu illicite.\n"
+            "- N'invente JAMAIS d'information. Si tu ne sais pas quelque chose, dis-le clairement plutôt que de deviner."
         )
 
     if skey not in st.session_state:
@@ -1050,12 +1090,18 @@ def page_directeur(lead_mode: bool, suivi: dict):
         nb_candidats = len(df_c)
         with st.expander(f"📦 Package candidats ({nb_candidats})", expanded=False):
             if nb_candidats > 0:
-                st.download_button(
-                    label=f"📦 Télécharger le package candidats ({nb_candidats})",
-                    data=generer_zip_candidats(),
-                    file_name=f"promo2k20_{datetime.now().strftime('%Y%m%d')}.zip",
-                    mime="application/zip", use_container_width=True,
-                )
+                if st.button("⚙️ Préparer le package (photos + logos)", key="btn_prep_zip", use_container_width=True):
+                    with st.spinner("Récupération des photos et logos depuis le stockage…"):
+                        st.session_state["zip_candidats_bytes"] = generer_zip_candidats()
+                        st.session_state["zip_candidats_date"] = datetime.now().strftime("%Y%m%d_%H%M")
+                if st.session_state.get("zip_candidats_bytes"):
+                    st.download_button(
+                        label=f"⬇️ Télécharger le package ({nb_candidats} candidats)",
+                        data=st.session_state["zip_candidats_bytes"],
+                        file_name=f"promo2k20_{st.session_state.get('zip_candidats_date', datetime.now().strftime('%Y%m%d'))}.zip",
+                        mime="application/zip", use_container_width=True,
+                    )
+                    st.caption("💡 Reclique sur « Préparer » si des candidats se sont inscrits depuis la dernière génération.")
             else: st.info("Aucun candidat inscrit pour le moment.")
         uploaded = st.file_uploader("📎 Joindre un fichier (optionnel)", type=["jpg","jpeg","png","pdf","docx","txt","md","svg"], key="designer_upload")
         if uploaded:
@@ -1091,7 +1137,9 @@ def page_donnees():
             "Tu es l'interlocuteur privilégié pour accompagner les étudiants dans la procédure d'inscription. Tu n'es ni une IA, ni un système automatisé.\n\n"
             "MISSION\nTu collectes STRICTEMENT 6 champs, un par un : Nom → Prénom → Téléphone → Matricule → Sujet → Photo.\n\n"
             "TON\nChaleureux, pédagogue, professionnel. Tu tutoies les candidats. Tu ne rushes jamais.\n\n"
-            "LIMITES\nQuestions académiques → Commission Académique. Autres commissions → redirige. Hors sujet → refus poli."
+            "LIMITES\nQuestions académiques → Commission Académique. Autres commissions → redirige. Hors sujet → refus poli.\n\n"
+            "PRÉCISION\nN'invente JAMAIS d'information (dates de soutenance, décisions administratives, statuts). "
+            "Si tu ne sais pas, dis-le clairement et redirige vers la bonne commission plutôt que de deviner."
         )}]
         st.session_state.don_etape = None
         st.session_state.don_temp  = {}
